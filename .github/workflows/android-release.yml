@@ -103,12 +103,12 @@ jobs:
           - Local project creation, editing, saving, JSON import/export, and responsive editor UI.
           - 3D object transforms, numeric properties, selection, snapping, measurement, and undo/redo.
           - Script source storage and editing; script execution is not supported.
-          - Existing optional OpenAI Worker integration.
+          - Optional OpenAI Worker integration with script-source consent, edit confirmations, request timeout, and connection rate limits.
 
           ### Not ready / not verified in this release
           - Account creation, login, and password recovery are not connected to routed backend endpoints.
           - Studio Link / Touch Code authorization is incomplete; do not use for sharing private projects.
-          - Roblox authentication and publishing, Luau execution, official Creator Store importing, and cloud collaboration are not implemented.
+          - Roblox OAuth login, publishing, Luau execution, official Creator Store importing, and cloud collaboration are not implemented.
           - APK is debug-signed; do not install as a production or Play Store build.
           EOF
           )
