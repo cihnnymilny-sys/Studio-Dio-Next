@@ -9,6 +9,8 @@ Studio Dio Next is a touch-friendly scene editor built with Vite, Three.js, and 
 - Add, select, move, scale, rotate, rename, recolor, lock, duplicate, and delete editor objects.
 - Edit exact 3D position, dimensions, rotation, color, and material values; use a touch nudge pad and configurable snapping.
 - Multi-select scene objects, measure the distance between the first two selections, and undo or redo up to 80 edits.
+- Add a Guest Dummy to a project or spawn a temporary one for local play-testing. Move it with keyboard or touch controls without removing the saved edit-mode object.
+- Create and save local cutscene timelines, add character keyframes, and generate a two-character fight-scene preset with pose, punch, kick, impact, camera shake, and slow-motion cues.
 - Create Script, LocalScript, and ModuleScript source entries and edit their saved text. Script source is not executed.
 - Zoom and pan the workspace, use touch-friendly panels, and preview the current scene.
 - Save locally, import/export JSON projects, and export a local backup.
@@ -16,7 +18,7 @@ Studio Dio Next is a touch-friendly scene editor built with Vite, Three.js, and 
 - Optional OpenAI assistant integration through a Cloudflare Worker proxy. Chat Mode answers questions; Edit Mode can propose a limited, validated set of project changes for the app to apply.
 - Edit Mode can read saved script source only when the user explicitly enables the script-source permission; AI project changes require confirmation and deletion has a separate confirmation.
 
-This remains a scene editor, not Roblox Studio or a Roblox runtime. Roblox authentication, official Creator Store importing, Luau execution, code completion/highlighting, terrain sculpting, animation authoring, cloud sync, sign-in, plug-ins, and multiplayer collaboration are not implemented. The optional OpenAI Worker connection uses an explicit user-provided backend and supports only its validated, limited edit actions; it does not expose an unrestricted public editing API.
+This remains a scene editor, not Roblox Studio or a Roblox runtime. Guest Dummy play-testing and cutscenes are local scene simulations; they do not execute Luau, generate Roblox animation assets, or simulate Roblox physics/networking. Roblox authentication, official Creator Store importing, Luau execution, code completion/highlighting, terrain sculpting, Roblox animation authoring, cloud sync, sign-in, plug-ins, and multiplayer collaboration are not implemented. The optional OpenAI Worker connection uses an explicit user-provided backend and supports only its validated, limited edit actions; it does not expose an unrestricted public editing API.
 
 This project is maintained separately from the original Studio Dio repository. The Android release workflow runs the Worker tests before building and emulator-checking the debug APK.
 

@@ -88,6 +88,14 @@ let toastTimer;
 let introTimer;
 let audioContext;
 let testMode = false;
+let testPlayer = null;
+let testMovementTimer = 0;
+const testMovementKeys = new Set();
+let activeCutsceneId = null;
+let cutscenePlayhead = 0;
+let cutsceneAnimationFrame = 0;
+let cutsceneLastFrameTime = 0;
+let cutsceneStartValues = null;
 let aiConfig = loadAIConfig();
 let aiMode = 'chat';
 let aiMessages = [];
@@ -185,7 +193,8 @@ function makeProject(template) {
       material: item.material || 'Plastic',
       locked: false,
       script: ''
-    }))
+    })),
+    cutscenes: []
   };
 }
 
@@ -223,26 +232,34 @@ function normalizeProject(value) {
       script: typeof item.script === 'string' ? item.script.slice(0, 100000) : ''
     };
   });
-  $('#gridSnapStep').addEventListener('change', event => {
-    gridSnapStep = Number(event.target.value);
-    showToast(`Grid spacing set to ${gridSnapStep} stud${gridSnapStep === 1 ? '' : 's'}`);
-  });
-  $('#undoButton').addEventListener('click', undo);
-  $('#redoButton').addEventListener('click', redo);
-  $('#multiSelectButton').addEventListener('click', event => {
-    multiSelectMode = !multiSelectMode;
-    event.currentTarget.textContent = `Multi: ${multiSelectMode ? 'On' : 'Off'}`;
-    event.currentTarget.classList.toggle('test-active', multiSelectMode);
-    event.currentTarget.setAttribute('aria-pressed', String(multiSelectMode));
-    if (!multiSelectMode && selectedId) selectedIds = new Set([selectedId]);
-    render();
-  });
+  const cutscenes = Array.isArray(value.cutscenes)
+    ? value.cutscenes.slice(0, 20).map((cutscene, index) => {
+      const events = Array.isArray(cutscene.events) ? cutscene.events.slice(0, 200) : [];
+      return {
+        id: typeof cutscene.id === 'string' && cutscene.id ? cutscene.id : makeId(),
+        name: typeof cutscene.name === 'string' && cutscene.name.trim() ? cutscene.name.trim().slice(0, 80) : `Cutscene ${index + 1}`,
+        duration: clampNumber(cutscene.duration, 1, 120, 10),
+        events: events.filter(event => event && objects.some(object => object.id === event.objectId)).map(event => ({
+          id: typeof event.id === 'string' && event.id ? event.id : makeId(),
+          time: clampNumber(event.time, 0, 120, 0),
+          objectId: event.objectId,
+          action: ['Pose', 'Punch', 'Kick', 'Block', 'Impact', 'Camera Shake', 'Slow Motion'].includes(event.action) ? event.action : 'Pose',
+          x: clampNumber(event.x, 0, 100, 50),
+          y: clampNumber(event.y, 0, 100, 50),
+          elevation: clampNumber(event.elevation, -40, 80, 0),
+          rotation: clampNumber(event.rotation, -3600, 3600, 0),
+          cameraZoom: clampNumber(event.cameraZoom, 0.6, 2.5, 1)
+        })).sort((a, b) => a.time - b.time)
+      };
+    })
+    : [];
   return {
     id: typeof value.id === 'string' && value.id ? value.id : makeId(),
     name: typeof value.name === 'string' && value.name.trim() ? value.name.trim().slice(0, 80) : 'Untitled Project',
     template: typeof value.template === 'string' ? value.template : 'Custom',
     updatedAt: new Date().toISOString(),
-    objects
+    objects,
+    cutscenes
   };
 }
 
@@ -917,6 +934,12 @@ function switchHomePage(page) {
 }
 
 function openHome(page = 'Templates') {
+  if (testMode) {
+    testMode = false;
+    stopGuestDummyPlaytest();
+    editorView.classList.remove('test-mode');
+  }
+  stopCutscenePlayback();
   clearTimeout(introTimer);
   $('#introOverlay').hidden = true;
   editorView.hidden = true;
@@ -925,6 +948,8 @@ function openHome(page = 'Templates') {
 }
 
 function openProject(nextProject, showIntro) {
+  stopGuestDummyPlaytest();
+  stopCutscenePlayback();
   project = normalizeProject(nextProject);
   selectedId = project.objects[0]?.id || null;
   selectedIds = new Set(selectedId ? [selectedId] : []);
@@ -937,6 +962,9 @@ function openProject(nextProject, showIntro) {
   cameraPitch = 0.86;
   $('#editorView').classList.remove('ui-hidden');
   testMode = false;
+  $('#playButton').textContent = '▶ Test';
+  $('#playButton').classList.remove('test-active');
+  editorView.classList.remove('test-mode');
   homeView.hidden = true;
   editorView.hidden = false;
   $('#explorerPanel').classList.remove('mobile-open');
@@ -1086,6 +1114,22 @@ function renderScene() {
   });
 }
 
+function poseActor(group, action, pulse = 0) {
+  const limbs = group?.userData.limbs;
+  if (!limbs) return;
+  for (const limb of Object.values(limbs)) limb.rotation.set(0, 0, 0);
+  if (action === 'Punch') limbs.rightArm.rotation.z = -1.05 - pulse * 0.1;
+  else if (action === 'Kick') limbs.rightLeg.rotation.x = 0.95 + pulse * 0.1;
+  else if (action === 'Block') {
+    limbs.leftArm.rotation.z = 0.8;
+    limbs.rightArm.rotation.z = -0.8;
+  } else if (action === 'Impact') {
+    limbs.leftArm.rotation.z = 0.9;
+    limbs.rightArm.rotation.z = -0.9;
+    group.rotation.z = Math.sin(pulse * Math.PI) * 0.08;
+  }
+}
+
 function updateMeasurementGuide() {
   const selected = selectedObjects();
   if (selected.length < 2) {
@@ -1117,7 +1161,7 @@ function updateMeasurementGuide() {
 
 function objectWorldHeight(object) {
   if (object.kind === 'Terrain') return 0.42;
-  if (object.kind === 'Character') return 2.3;
+  if (object.kind === 'Character' || object.kind === 'GuestDummy') return 2.3;
   if (object.kind === 'GUI') return 0.12;
   if (object.kind === 'SpawnLocation') return 0.24;
   if (/baseplate/i.test(object.name)) return 0.18;
@@ -1171,17 +1215,18 @@ function createObjectGroup(object) {
     ring.position.y = 0.47;
     ring.castShadow = true;
     group.add(ring);
-  } else if (object.kind === 'Character') {
+  } else if (object.kind === 'Character' || object.kind === 'GuestDummy') {
     const base = new THREE.Color(object.color);
     const body = createObjectMaterial(object, base);
     const limbs = createObjectMaterial(object, base.clone().multiplyScalar(0.78));
     const head = createObjectMaterial(object, base.clone().multiplyScalar(1.12));
     addRenderablePart(group, new THREE.BoxGeometry(0.58, 0.42, 0.32), body, [0, 0.64, 0], true);
     addRenderablePart(group, new THREE.SphereGeometry(0.22, 20, 16), head, [0, 1.06, 0], true);
-    addRenderablePart(group, new THREE.BoxGeometry(0.2, 0.48, 0.24), limbs, [-0.42, 0.64, 0], true);
-    addRenderablePart(group, new THREE.BoxGeometry(0.2, 0.48, 0.24), limbs, [0.42, 0.64, 0], true);
-    addRenderablePart(group, new THREE.BoxGeometry(0.25, 0.48, 0.27), limbs, [-0.16, 0.23, 0], true);
-    addRenderablePart(group, new THREE.BoxGeometry(0.25, 0.48, 0.27), limbs, [0.16, 0.23, 0], true);
+    const leftArm = addRenderablePart(group, new THREE.BoxGeometry(0.2, 0.48, 0.24), limbs, [-0.42, 0.64, 0], true);
+    const rightArm = addRenderablePart(group, new THREE.BoxGeometry(0.2, 0.48, 0.24), limbs, [0.42, 0.64, 0], true);
+    const leftLeg = addRenderablePart(group, new THREE.BoxGeometry(0.25, 0.48, 0.27), limbs, [-0.16, 0.23, 0], true);
+    const rightLeg = addRenderablePart(group, new THREE.BoxGeometry(0.25, 0.48, 0.27), limbs, [0.16, 0.23, 0], true);
+    group.userData.limbs = { leftArm, rightArm, leftLeg, rightLeg };
     group.userData.characterRig = true;
   } else {
     const geometry = new THREE.BoxGeometry(1, 1, 1);
@@ -1238,6 +1283,7 @@ function syncWorldObjects() {
       THREE.MathUtils.degToRad(object.rotationZ || 0)
     );
     group.scale.set(width, group.userData.characterRig ? height / 1.2 : height, depth);
+    group.visible = !(testMode && object.kind === 'GuestDummy');
     group.traverse(child => {
       if (child.userData.selectionOutline) child.visible = selectedIds.has(object.id) || object.id === selectedId;
     });
@@ -1258,9 +1304,11 @@ function updateCamera() {
   const forward = direction.clone().negate();
   const up = new THREE.Vector3().crossVectors(right, forward).normalize();
   const worldPerPixel = (2 * distance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / rect.height;
-  const target = new THREE.Vector3(0, 0.25, 0)
-    .addScaledVector(right, -cameraPan.x * worldPerPixel)
-    .addScaledVector(up, cameraPan.y * worldPerPixel);
+  const target = testMode && testPlayer
+    ? testPlayer.group.position.clone().add(new THREE.Vector3(0, 1.15, 0))
+    : new THREE.Vector3(0, 0.25, 0)
+      .addScaledVector(right, -cameraPan.x * worldPerPixel)
+      .addScaledVector(up, cameraPan.y * worldPerPixel);
   camera.position.copy(target).addScaledVector(direction, distance);
   camera.lookAt(target);
   camera.updateProjectionMatrix();
@@ -1274,6 +1322,7 @@ function render() {
   renderObjectList();
   renderProperties();
   renderAssetManager();
+  renderCutscenes();
 }
 
 function renderObjectList() {
@@ -1373,7 +1422,7 @@ function renderProperties() {
         persist();
         render();
       });
-      properties.append(label);
+      grid.append(label);
       continue;
     }
     const input = document.createElement('input');
@@ -1507,6 +1556,213 @@ function renderAssetManager() {
   }
 }
 
+function currentCutscene() {
+  return project?.cutscenes.find(item => item.id === activeCutsceneId) || project?.cutscenes[0] || null;
+}
+
+function renderCutscenes() {
+  const select = $('#cutsceneSelect');
+  const timeline = $('#cutsceneTimeline');
+  if (!select || !timeline || !project) return;
+  const current = currentCutscene();
+  select.replaceChildren();
+  for (const cutscene of project.cutscenes) {
+    const option = document.createElement('option');
+    option.value = cutscene.id;
+    option.textContent = cutscene.name;
+    select.append(option);
+  }
+  if (!project.cutscenes.length) {
+    const empty = document.createElement('option');
+    empty.value = '';
+    empty.textContent = 'No cutscene';
+    select.append(empty);
+  }
+  if (current) {
+    activeCutsceneId = current.id;
+    select.value = current.id;
+  }
+  const playhead = $('#cutscenePlayhead');
+  playhead.max = String(current?.duration || 10);
+  playhead.value = String(Math.min(cutscenePlayhead, current?.duration || 10));
+  $('#cutsceneTimeReadout').textContent = `${Number(playhead.value).toFixed(1)}s`;
+  timeline.replaceChildren();
+  if (!current) {
+    const empty = document.createElement('p');
+    empty.className = 'empty';
+    empty.textContent = 'Create a cutscene or generate a two-character fight sequence.';
+    timeline.append(empty);
+    return;
+  }
+  for (const cue of current.events) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = `cutscene-cue${Math.abs(cue.time - cutscenePlayhead) < 0.06 ? ' active' : ''}`;
+    row.style.setProperty('--cue-progress', `${Math.min(100, cue.time / current.duration * 100)}%`);
+    const time = document.createElement('span');
+    time.textContent = `${cue.time.toFixed(1)}s`;
+    const label = document.createElement('span');
+    label.textContent = `${cue.action} · ${project.objects.find(object => object.id === cue.objectId)?.name || 'Missing actor'}`;
+    row.append(time, label);
+    row.addEventListener('click', () => {
+      cutscenePlayhead = cue.time;
+      playhead.value = String(cue.time);
+      $('#cutsceneTimeReadout').textContent = `${cue.time.toFixed(1)}s`;
+      renderCutscenes();
+    });
+    timeline.append(row);
+  }
+}
+
+function createCutscene(name = 'Untitled Cutscene', duration = 10) {
+  const cutscene = { id: makeId(), name, duration, events: [] };
+  project.cutscenes.push(cutscene);
+  activeCutsceneId = cutscene.id;
+  cutscenePlayhead = 0;
+  render();
+  persist();
+  selectDock('cutscenePanel');
+  log(`Cutscene "${name}" created.`);
+}
+
+function addCutsceneKeyframe() {
+  const cutscene = currentCutscene();
+  const actor = project.objects.find(object => object.id === selectedId);
+  if (!cutscene) return showToast('Create a cutscene first', 'error');
+  if (!actor || !['Character', 'GuestDummy'].includes(actor.kind)) {
+    return showToast('Select a Character or Guest Dummy to add a keyframe', 'error');
+  }
+  if (cutscene.events.length >= 200) return showToast('A cutscene can contain up to 200 keyframes', 'error');
+  recordUndo();
+  cutscene.events.push({
+    id: makeId(),
+    time: cutscenePlayhead,
+    objectId: actor.id,
+    action: $('#cutsceneAction').value,
+    x: actor.x,
+    y: actor.y,
+    elevation: actor.elevation,
+    rotation: actor.rotation,
+    cameraZoom
+  });
+  cutscene.events.sort((a, b) => a.time - b.time);
+  render();
+  persist();
+  showToast(`${$('#cutsceneAction').value} keyframe added`);
+}
+
+function createFightPreset() {
+  if (project.objects.length + 2 > MAX_OBJECTS) return showToast(`A project can contain up to ${MAX_OBJECTS} objects`, 'error');
+  recordUndo();
+  const left = {
+    id: makeId(), name: 'Fighter A', kind: 'GuestDummy', x: 42, y: 50, width: 3, height: 3,
+    sizeY: 2.3, elevation: 0, rotation: 90, rotationX: 0, rotationZ: 0, color: '#4aa9e8',
+    material: 'Plastic', locked: false, grouped: false, script: ''
+  };
+  const right = { ...left, id: makeId(), name: 'Fighter B', x: 58, rotation: -90, color: '#e65f76' };
+  project.objects.push(left, right);
+  const events = [
+    { time: 0, object: left, action: 'Pose', x: 42, y: 50, rotation: 90 },
+    { time: 0, object: right, action: 'Pose', x: 58, y: 50, rotation: -90 },
+    { time: 0.8, object: left, action: 'Punch', x: 47, y: 50, rotation: 90 },
+    { time: 1.1, object: right, action: 'Impact', x: 56, y: 50, rotation: -90 },
+    { time: 1.8, object: left, action: 'Pose', x: 45, y: 50, rotation: 90 },
+    { time: 2.1, object: right, action: 'Kick', x: 53, y: 50, rotation: -90 },
+    { time: 2.4, object: left, action: 'Impact', x: 48, y: 50, rotation: 90 },
+    { time: 3.2, object: left, action: 'Pose', x: 46, y: 50, rotation: 90 },
+    { time: 3.2, object: right, action: 'Pose', x: 55, y: 50, rotation: -90 }
+  ].map(cue => ({
+    id: makeId(), time: cue.time, objectId: cue.object.id, action: cue.action,
+    x: cue.x, y: cue.y, elevation: 0, rotation: cue.rotation, cameraZoom: cue.action === 'Impact' ? 1.35 : 1
+  }));
+  const cutscene = { id: makeId(), name: 'Fight Scene', duration: 4, events };
+  project.cutscenes.push(cutscene);
+  activeCutsceneId = cutscene.id;
+  selectedId = left.id;
+  selectedIds = new Set([left.id, right.id]);
+  cutscenePlayhead = 0;
+  render();
+  persist();
+  selectDock('cutscenePanel');
+  log('Generated a two-actor fight cutscene with punch, kick, and impact beats.');
+  showToast('Fight scene created');
+}
+
+function stopCutscenePlayback() {
+  if (cutsceneAnimationFrame) cancelAnimationFrame(cutsceneAnimationFrame);
+  cutsceneAnimationFrame = 0;
+  if (cutsceneStartValues) {
+    for (const [id, values] of cutsceneStartValues.objects) {
+      const object = project.objects.find(item => item.id === id);
+      if (object) Object.assign(object, values);
+    }
+    cameraZoom = cutsceneStartValues.cameraZoom;
+    cameraPan = { ...cutsceneStartValues.cameraPan };
+  }
+  cutsceneStartValues = null;
+  $('#playCutscene').textContent = '▶ Play';
+  render();
+}
+
+function playCutscene() {
+  const cutscene = currentCutscene();
+  if (!cutscene || !cutscene.events.length) return showToast('Add at least one keyframe first', 'error');
+  stopCutscenePlayback();
+  cutsceneStartValues = {
+    objects: new Map(project.objects.map(object => [object.id, {
+      x: object.x, y: object.y, elevation: object.elevation, rotation: object.rotation
+    }])),
+    cameraZoom,
+    cameraPan: { ...cameraPan }
+  };
+  cutsceneLastFrameTime = performance.now();
+  $('#playCutscene').textContent = '■ Stop';
+  log(`Playing cutscene "${cutscene.name}".`);
+  const frame = now => {
+    if (!currentCutscene() || !cutsceneStartValues) return;
+    const elapsed = Math.max(0, (now - cutsceneLastFrameTime) / 1000);
+    cutsceneLastFrameTime = now;
+    const activeSlowMotion = [...cutscene.events].reverse().find(cue => cue.time <= cutscenePlayhead && cue.action === 'Slow Motion');
+    const nextCueTime = cutscene.events.find(cue => cue.time > cutscenePlayhead)?.time ?? cutscene.duration;
+    const slowMotionActive = activeSlowMotion && cutscenePlayhead < activeSlowMotion.time + 0.8 && cutscenePlayhead < nextCueTime;
+    const time = Math.min(cutscene.duration, cutscenePlayhead + elapsed * (slowMotionActive ? 0.35 : 1));
+    cutscenePlayhead = time;
+    for (const [id, start] of cutsceneStartValues.objects) {
+      const actor = project.objects.find(object => object.id === id);
+      if (!actor) continue;
+      const events = cutscene.events.filter(cue => cue.objectId === id);
+      const previous = [...events].reverse().find(cue => cue.time <= time);
+      const next = events.find(cue => cue.time > time);
+      const from = previous || { time: 0, ...start, cameraZoom: cutsceneStartValues.cameraZoom };
+      const to = next || from;
+      const span = Math.max(0.001, to.time - from.time);
+      const progress = previous && next ? Math.max(0, Math.min(1, (time - from.time) / span)) : previous ? 1 : 0;
+      const ease = progress * progress * (3 - 2 * progress);
+      for (const key of ['x', 'y', 'elevation', 'rotation']) {
+        actor[key] = from[key] + (to[key] - from[key]) * ease;
+      }
+      const currentCue = previous;
+      const group = worldObjects.get(id);
+      if (currentCue) {
+        const phase = ((time - currentCue.time) % 0.35) / 0.35;
+        poseActor(group, currentCue.action, phase);
+      } else {
+        poseActor(group, 'Pose');
+      }
+    }
+    const zoomCue = [...cutscene.events].reverse().find(cue => cue.time <= time && ['Impact', 'Camera Shake'].includes(cue.action));
+    cameraZoom = zoomCue ? zoomCue.cameraZoom : cutsceneStartValues.cameraZoom;
+    cameraPan = { ...cutsceneStartValues.cameraPan };
+    if (zoomCue?.action === 'Camera Shake') cameraPan.x += Math.sin(now * 0.045) * 1.8;
+    $('#cutscenePlayhead').value = String(time);
+    $('#cutsceneTimeReadout').textContent = `${time.toFixed(1)}s`;
+    renderScene();
+    if (time >= cutscene.duration) return stopCutscenePlayback();
+    cutsceneAnimationFrame = requestAnimationFrame(frame);
+  };
+  cutsceneAnimationFrame = requestAnimationFrame(frame);
+}
+
 function setPointerRay(event) {
   const rect = canvas.getBoundingClientRect();
   pointerNdc.set(
@@ -1548,14 +1804,14 @@ function addObject(kind = 'Part') {
   }
   const object = {
     id: makeId(),
-    name: `${kind} ${project.objects.filter(item => item.kind === kind).length + 1}`,
+    name: kind === 'GuestDummy' ? `Guest Dummy ${project.objects.filter(item => item.kind === 'GuestDummy').length + 1}` : `${kind} ${project.objects.filter(item => item.kind === kind).length + 1}`,
     x: 50, y: 50, width: kind === 'Terrain' ? 38 : 16, height: kind === 'Terrain' ? 18 : 16,
     sizeY: objectWorldHeight({ kind, name: `${kind} 1` }),
     elevation: 0,
     rotation: 0,
     rotationX: 0,
     rotationZ: 0,
-    color: kind === 'Terrain' ? '#57965b' : kind === 'Character' ? '#f0b44c' : kind === 'GUI' ? '#cf5070' : '#8b72d6',
+    color: kind === 'Terrain' ? '#57965b' : kind === 'Character' ? '#f0b44c' : kind === 'GuestDummy' ? '#d9aa69' : kind === 'GUI' ? '#cf5070' : '#8b72d6',
     kind,
     material: kind === 'Terrain' ? 'Grass' : 'Plastic',
     locked: false,
@@ -1567,8 +1823,8 @@ function addObject(kind = 'Part') {
   selectedIds = new Set([object.id]);
   render();
   persist();
-  log(`${kind} "${object.name}" added.`);
-  showToast(`${kind} added`, 'place');
+  log(`${object.kind === 'GuestDummy' ? 'Guest Dummy' : kind} "${object.name}" added.`);
+  showToast(object.kind === 'GuestDummy' ? 'Guest Dummy added' : `${kind} added`, 'place');
   if (kind.endsWith('Script')) editScript(object);
 }
 
@@ -1670,13 +1926,73 @@ function setTool(tool) {
   playSound('select');
 }
 
+function startGuestDummyPlaytest() {
+  const savedDummy = project.objects.find(object => object.kind === 'GuestDummy');
+  const spawn = project.objects.find(object => object.kind === 'SpawnLocation');
+  const runtimeSource = savedDummy || {
+    id: 'runtime-guest-dummy', name: 'Guest Dummy', kind: 'GuestDummy',
+    x: spawn?.x ?? 50, y: spawn?.y ?? 50, width: 3, height: 3, sizeY: 2.3,
+    elevation: spawn?.elevation ?? 0, rotation: 0, rotationX: 0, rotationZ: 0,
+    color: '#d9aa69', material: 'Plastic'
+  };
+  const group = createObjectGroup({ ...runtimeSource, kind: 'Character' });
+  group.position.set((runtimeSource.x - 50) / WORLD_SCALE, runtimeSource.elevation, (runtimeSource.y - 50) / WORLD_SCALE);
+  group.rotation.y = -THREE.MathUtils.degToRad(runtimeSource.rotation || 0);
+  group.scale.set(runtimeSource.width / WORLD_SCALE, 2.3 / 1.2, runtimeSource.height / WORLD_SCALE);
+  group.traverse(child => {
+    if (child.userData.selectionOutline) child.visible = false;
+  });
+  group.userData.runtimeGuestDummy = true;
+  scene.add(group);
+  testPlayer = { group, keys: new Set(), savedId: savedDummy?.id || null };
+  $('#testControls').hidden = false;
+  cameraZoom = Math.max(cameraZoom, 1.2);
+  testMovementTimer = window.setInterval(updateGuestDummyMovement, 33);
+  if (!savedDummy) log('Play-test spawned a temporary Guest Dummy at the starting spawn; add a Guest Dummy to keep one in the project.');
+}
+
+function stopGuestDummyPlaytest() {
+  if (testMovementTimer) window.clearInterval(testMovementTimer);
+  testMovementTimer = 0;
+  testMovementKeys.clear();
+  if (testPlayer?.group) {
+    scene.remove(testPlayer.group);
+    disposeObjectGroup(testPlayer.group);
+  }
+  testPlayer = null;
+  $('#testControls').hidden = true;
+}
+
+function updateGuestDummyMovement() {
+  if (!testPlayer || !testMode) return;
+  const keys = testMovementKeys;
+  const group = testPlayer.group;
+  const speed = 0.06;
+  const forward = (keys.has('forward') ? 1 : 0) - (keys.has('backward') ? 1 : 0);
+  const strafe = (keys.has('right') ? 1 : 0) - (keys.has('left') ? 1 : 0);
+  const yaw = cameraYaw;
+  group.position.x += (Math.sin(yaw) * forward + Math.cos(yaw) * strafe) * speed;
+  group.position.z += (-Math.cos(yaw) * forward + Math.sin(yaw) * strafe) * speed;
+  group.position.y += ((keys.has('up') ? 1 : 0) - (keys.has('down') ? 1 : 0)) * speed;
+  group.rotation.y += ((keys.has('rotateRight') ? 1 : 0) - (keys.has('rotateLeft') ? 1 : 0)) * 0.035;
+  renderScene();
+}
+
 function setTestMode() {
   testMode = !testMode;
+  if (testMode) {
+    stopCutscenePlayback();
+    startGuestDummyPlaytest();
+    editorView.classList.add('test-mode');
+  } else {
+    stopGuestDummyPlaytest();
+    editorView.classList.remove('test-mode');
+  }
   $('#playButton').textContent = testMode ? '■ Stop' : '▶ Test';
   $('#playButton').classList.toggle('test-active', testMode);
   renderScene();
-  log(testMode ? 'Test preview started.' : 'Test preview stopped.');
-  showToast(testMode ? 'Test preview started' : 'Test preview stopped');
+  log(testMode ? 'Local Guest Dummy play-test started. Use WASD/arrows, Space/Shift, Q/E, or the touch pad.' : 'Local Guest Dummy play-test stopped.');
+  showToast(testMode ? 'Guest Dummy play-test started' : 'Play-test stopped');
 }
 
 function hideEditorUi() {
@@ -1924,6 +2240,7 @@ function act(action) {
     case 'add-part': addObject('Part'); break;
     case 'add-terrain': addObject('Terrain'); break;
     case 'add-character': addObject('Character'); break;
+    case 'add-guest-dummy': addObject('GuestDummy'); break;
     case 'add-gui': addObject('GUI'); break;
     case 'add-script': addObject('Script'); break;
     case 'add-local-script': addObject('LocalScript'); break;
@@ -1966,6 +2283,7 @@ function act(action) {
 
 function startWorkspacePointer(event) {
   event.preventDefault();
+  if (testMode) return;
   canvas.setPointerCapture(event.pointerId);
   activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   if (activePointers.size > 1) {
@@ -2230,11 +2548,55 @@ $('#gridSnapButton').addEventListener('click', () => {
   $('#gridSnapButton').textContent = `Snap: ${gridSnap ? 'On' : 'Off'}`;
   showToast(`Grid snapping ${gridSnap ? 'enabled' : 'disabled'}`);
 });
+$('#gridSnapStep').addEventListener('change', event => {
+  gridSnapStep = Number(event.target.value);
+  showToast(`Grid spacing set to ${gridSnapStep} stud${gridSnapStep === 1 ? '' : 's'}`);
+});
+$('#undoButton').addEventListener('click', undo);
+$('#redoButton').addEventListener('click', redo);
+$('#multiSelectButton').addEventListener('click', event => {
+  multiSelectMode = !multiSelectMode;
+  event.currentTarget.textContent = `Multi: ${multiSelectMode ? 'On' : 'Off'}`;
+  event.currentTarget.classList.toggle('test-active', multiSelectMode);
+  event.currentTarget.setAttribute('aria-pressed', String(multiSelectMode));
+  if (!multiSelectMode && selectedId) selectedIds = new Set([selectedId]);
+  render();
+});
 $('#orbitCameraButton').addEventListener('click', event => {
   cameraOrbitMode = !cameraOrbitMode;
   event.currentTarget.classList.toggle('test-active', cameraOrbitMode);
   event.currentTarget.setAttribute('aria-pressed', String(cameraOrbitMode));
   showToast(`Camera orbit ${cameraOrbitMode ? 'enabled' : 'disabled'}`);
+});
+document.querySelectorAll('[data-test-move]').forEach(button => {
+  const key = button.dataset.testMove;
+  const press = event => {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    if (testMode) testMovementKeys.add(key);
+  };
+  const release = event => {
+    event.preventDefault();
+    testMovementKeys.delete(key);
+  };
+  button.addEventListener('pointerdown', press);
+  button.addEventListener('pointerup', release);
+  button.addEventListener('pointercancel', release);
+  button.addEventListener('lostpointercapture', release);
+});
+$('#newCutscene').addEventListener('click', () => createCutscene());
+$('#fightPreset').addEventListener('click', createFightPreset);
+$('#addCutsceneKeyframe').addEventListener('click', addCutsceneKeyframe);
+$('#playCutscene').addEventListener('click', () => cutsceneStartValues ? stopCutscenePlayback() : playCutscene());
+$('#cutsceneSelect').addEventListener('change', event => {
+  activeCutsceneId = event.target.value || null;
+  cutscenePlayhead = 0;
+  renderCutscenes();
+});
+$('#cutscenePlayhead').addEventListener('input', event => {
+  cutscenePlayhead = Number(event.target.value);
+  $('#cutsceneTimeReadout').textContent = `${cutscenePlayhead.toFixed(1)}s`;
+  renderCutscenes();
 });
 $('#generateStudioLink').addEventListener('click', () => generateStudioSession(false));
 $('#generateTouchCode').addEventListener('click', () => generateStudioSession(true));
@@ -2298,6 +2660,28 @@ document.addEventListener('pointerdown', event => {
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') $('#menuPopup').hidden = true;
   const textEditing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+  if (testMode && !textEditing) {
+    const movement = {
+      w: 'forward', ArrowUp: 'forward',
+      s: 'backward', ArrowDown: 'backward',
+      a: 'left', ArrowLeft: 'left',
+      d: 'right', ArrowRight: 'right',
+      ' ': 'up', Spacebar: 'up',
+      Shift: 'down',
+      q: 'rotateLeft', e: 'rotateRight'
+    }[event.key] || ({
+      Q: 'rotateLeft', E: 'rotateRight', W: 'forward', A: 'left', S: 'backward', D: 'right'
+    })[event.key];
+    if (movement) {
+      event.preventDefault();
+      testMovementKeys.add(movement);
+      return;
+    }
+    if (event.key === 'Escape') {
+      setTestMode();
+      return;
+    }
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !textEditing) {
     event.preventDefault();
     if (event.shiftKey) redo();
@@ -2327,6 +2711,19 @@ document.addEventListener('keydown', event => {
     removeSelected();
   }
 });
+document.addEventListener('keyup', event => {
+  const movement = {
+    w: 'forward', ArrowUp: 'forward',
+    s: 'backward', ArrowDown: 'backward',
+    a: 'left', ArrowLeft: 'left',
+    d: 'right', ArrowRight: 'right',
+    ' ': 'up', Spacebar: 'up',
+    Shift: 'down', q: 'rotateLeft', Q: 'rotateLeft',
+    e: 'rotateRight', E: 'rotateRight'
+  }[event.key];
+  if (movement) testMovementKeys.delete(movement);
+});
+window.addEventListener('blur', () => testMovementKeys.clear());
 window.addEventListener('resize', updateResponsiveLayout);
 document.addEventListener('fullscreenchange', resizeCanvas);
 

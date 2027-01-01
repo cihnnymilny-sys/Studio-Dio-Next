@@ -102,6 +102,8 @@ jobs:
           - Capacitor Android app containing the Studio Dio project editor.
           - Local project creation, editing, saving, JSON import/export, and responsive editor UI.
           - 3D object transforms, numeric properties, selection, snapping, measurement, and undo/redo.
+          - Local Guest Dummy play-testing with touch and keyboard movement; the saved edit-mode dummy is retained.
+          - Project-saved local cutscene timelines and a two-fighter preset with pose, punch, kick, impact, camera, and slow-motion cues.
           - Script source storage and editing; script execution is not supported.
           - Optional OpenAI Worker integration with script-source consent, edit confirmations, request timeout, and connection rate limits.
 
@@ -109,6 +111,7 @@ jobs:
           - Account creation, login, and password recovery are not connected to routed backend endpoints.
           - Studio Link / Touch Code authorization is incomplete; do not use for sharing private projects.
           - Roblox OAuth login, publishing, Luau execution, official Creator Store importing, and cloud collaboration are not implemented.
+          - Guest Dummy testing and cutscenes are local scene simulations, not Roblox runtime, physics, or animation assets.
           - APK is debug-signed; do not install as a production or Play Store build.
           EOF
           )
