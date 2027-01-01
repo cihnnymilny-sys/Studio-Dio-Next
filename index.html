@@ -61,7 +61,7 @@
     <section id="editorView" class="editor-view" hidden>
       <header class="editor-header">
         <button id="homeButton" class="icon-button" aria-label="Back to home" title="Home">⌂</button>
-        <div class="editor-brand"><strong>Studio Dio</strong><span id="projectName">Untitled Project</span></div>
+        <div class="editor-brand"><strong>Studio Dio Next</strong><span id="projectName">Untitled Project</span></div>
         <button id="propertiesButton" class="icon-button" aria-label="Toggle Properties" title="Properties">⚙</button>
         <button id="saveButton" class="primary-button">Save</button>
         <button id="menuButton" class="icon-button mobile-only" aria-label="Toggle Explorer" title="Explorer">☰</button>
@@ -105,6 +105,8 @@
           <button class="tool-button" data-action="add-character"><span aria-hidden="true">♙</span>Character</button>
           <button class="tool-button" data-action="add-gui"><span aria-hidden="true">▣</span>GUI</button>
           <button class="tool-button" data-action="add-script"><span aria-hidden="true">{ }</span>Script</button>
+          <button class="tool-button" data-action="add-local-script"><span aria-hidden="true">{ }</span>LocalScript</button>
+          <button class="tool-button" data-action="add-module-script"><span aria-hidden="true">{ }</span>ModuleScript</button>
           <button class="tool-button" data-action="import"><span aria-hidden="true">⇧</span>Import</button>
           <button class="tool-button" data-action="material"><span aria-hidden="true">▧</span>Material</button>
           <button class="tool-button" data-action="color"><span aria-hidden="true">◉</span>Color</button>
@@ -123,6 +125,9 @@
 
         <section class="workspace-section" aria-label="Workspace">
           <div class="workspace-toolbar">
+            <button id="undoButton" class="small-tool" title="Undo (Ctrl+Z)" disabled>↶ Undo</button>
+            <button id="redoButton" class="small-tool" title="Redo (Ctrl+Shift+Z)" disabled>↷ Redo</button>
+            <button id="multiSelectButton" class="small-tool" aria-pressed="false" title="Toggle touch multi-select">Multi: Off</button>
             <button id="deleteObject" class="small-tool" title="Delete selected object">Delete</button>
             <button id="playButton" class="small-tool" title="Start test mode">▶ Test</button>
             <button id="hideUiButton" class="small-tool" title="Hide editing interface">Hide UI</button>
@@ -130,6 +135,7 @@
             <button id="toggleDockButton" class="small-tool" title="Collapse or restore the bottom panel" aria-pressed="true">Dock</button>
             <button id="fullscreenWorkspace" class="small-tool" title="Toggle fullscreen workspace">Fullscreen</button>
             <button id="gridSnapButton" class="small-tool" title="Toggle grid snapping">Snap: On</button>
+            <label class="snap-step-control" title="Grid spacing in studs"><span>Grid</span><select id="gridSnapStep" aria-label="Grid snap spacing"><option value="0.2">0.2</option><option value="1" selected>1</option><option value="2">2</option></select></label>
             <button id="orbitCameraButton" class="small-tool" title="Toggle camera orbit for mouse or touch drag" aria-pressed="false">Orbit</button>
           </div>
           <canvas id="sceneCanvas" aria-label="Studio Dio live 3D workspace. Select and transform objects; drag empty space to pan, enable Orbit to rotate the camera, and pinch to zoom on touchscreens."></canvas>

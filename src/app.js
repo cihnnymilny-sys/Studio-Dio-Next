@@ -27,6 +27,7 @@ const worldObjects = new Map();
 const activePointers = new Map();
 let renderer = null;
 let worldRoot = null;
+let measurementGuide = null;
 let renderFrame = 0;
 
 const templates = [
@@ -65,7 +66,9 @@ let panelWidths = loadPanelWidths();
 let effectivePanelWidths = { ...DEFAULT_PANEL_WIDTHS };
 let project = null;
 let selectedId = null;
+let selectedIds = new Set();
 let selectedTool = 'Select';
+let multiSelectMode = false;
 let currentCategory = 'All';
 let currentPage = 'Templates';
 let dragging = null;
@@ -75,6 +78,11 @@ let cameraYaw = 0;
 let cameraPitch = 0.86;
 let cameraOrbitMode = false;
 let gridSnap = true;
+let gridSnapStep = 1;
+const undoStack = [];
+const redoStack = [];
+const HISTORY_LIMIT = 80;
+let propertyEditSnapshot = null;
 let studioSession = loadStudioSession();
 let toastTimer;
 let introTimer;
@@ -86,6 +94,65 @@ let aiMessages = [];
 let compactEditor = window.matchMedia('(max-width: 680px), (max-height: 500px) and (orientation: landscape) and (max-width: 1100px)').matches;
 const desktopPanelOpen = { explorerPanel: true, propertiesPanel: true };
 const mobilePanelOpen = { explorerPanel: false, propertiesPanel: false };
+
+function historySnapshot() {
+  return project ? JSON.stringify(project) : null;
+}
+
+function updateHistoryButtons() {
+  const undoButton = $('#undoButton');
+  const redoButton = $('#redoButton');
+  if (undoButton) undoButton.disabled = undoStack.length === 0;
+  if (redoButton) redoButton.disabled = redoStack.length === 0;
+}
+
+function recordUndo(snapshot = historySnapshot()) {
+  if (!snapshot || snapshot === historySnapshot()) return;
+  undoStack.push(snapshot);
+  if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
+  redoStack.length = 0;
+  updateHistoryButtons();
+}
+
+function restoreHistory(source, destination) {
+  if (!project || !source.length) return;
+  destination.push(historySnapshot());
+  project = normalizeProject(JSON.parse(source.pop()));
+  selectedIds = new Set([...selectedIds].filter(id => project.objects.some(object => object.id === id)));
+  if (!selectedIds.has(selectedId)) selectedId = [...selectedIds].at(-1) || null;
+  render();
+  persist();
+  updateHistoryButtons();
+}
+
+function undo() {
+  restoreHistory(undoStack, redoStack);
+}
+
+function redo() {
+  restoreHistory(redoStack, undoStack);
+}
+
+function selectedObjects() {
+  if (!project) return [];
+  const ids = selectedIds.size ? selectedIds : selectedId ? new Set([selectedId]) : new Set();
+  return project.objects.filter(object => ids.has(object.id));
+}
+
+function nudgeSelection(axis, amount) {
+  const objects = selectedObjects().filter(object => !object.locked);
+  if (!objects.length) return showToast('Select an unlocked object first', 'error');
+  const before = historySnapshot();
+  for (const object of objects) {
+    if (axis === 'x') object.x = Math.max(0, Math.min(100, object.x + amount * WORLD_SCALE * 0.2));
+    else if (axis === 'z') object.y = Math.max(0, Math.min(100, object.y + amount * WORLD_SCALE * 0.2));
+    else if (axis === 'elevation') object.elevation = Math.max(-40, Math.min(80, object.elevation + amount * 0.2));
+    else object.rotation = Math.max(-3600, Math.min(3600, object.rotation + amount));
+  }
+  recordUndo(before);
+  render();
+  persist();
+}
 
 function makeId() {
   return crypto.randomUUID();
@@ -108,8 +175,11 @@ function makeProject(template) {
       y: item.y,
       width: item.width,
       height: item.height,
+      sizeY: objectWorldHeight({ kind: item.kind || 'Part', name: item.name }),
       elevation: Number(item.elevation) || 0,
       rotation: 0,
+      rotationX: 0,
+      rotationZ: 0,
       color: item.color,
       kind: item.kind || 'Part',
       material: item.material || 'Plastic',
@@ -140,8 +210,11 @@ function normalizeProject(value) {
       y: Math.min(100, Math.max(0, number('y'))),
       width: Math.min(100, Math.max(2, number('width') || 16)),
       height: Math.min(100, Math.max(2, number('height') || 16)),
+      sizeY: Math.min(50, Math.max(0.1, number('sizeY') || objectWorldHeight(item))),
       elevation: Math.max(-40, Math.min(80, number('elevation'))),
       rotation: Math.max(-3600, Math.min(3600, number('rotation'))),
+      rotationX: Math.max(-3600, Math.min(3600, number('rotationX'))),
+      rotationZ: Math.max(-3600, Math.min(3600, number('rotationZ'))),
       color,
       kind: typeof item.kind === 'string' ? item.kind.slice(0, 32) : 'Part',
       material: typeof item.material === 'string' ? item.material.slice(0, 32) : 'Plastic',
@@ -149,6 +222,20 @@ function normalizeProject(value) {
       grouped: Boolean(item.grouped),
       script: typeof item.script === 'string' ? item.script.slice(0, 100000) : ''
     };
+  });
+  $('#gridSnapStep').addEventListener('change', event => {
+    gridSnapStep = Number(event.target.value);
+    showToast(`Grid spacing set to ${gridSnapStep} stud${gridSnapStep === 1 ? '' : 's'}`);
+  });
+  $('#undoButton').addEventListener('click', undo);
+  $('#redoButton').addEventListener('click', redo);
+  $('#multiSelectButton').addEventListener('click', event => {
+    multiSelectMode = !multiSelectMode;
+    event.currentTarget.textContent = `Multi: ${multiSelectMode ? 'On' : 'Off'}`;
+    event.currentTarget.classList.toggle('test-active', multiSelectMode);
+    event.currentTarget.setAttribute('aria-pressed', String(multiSelectMode));
+    if (!multiSelectMode && selectedId) selectedIds = new Set([selectedId]);
+    render();
   });
   return {
     id: typeof value.id === 'string' && value.id ? value.id : makeId(),
@@ -490,8 +577,8 @@ function appendAssistantMessage(role, text) {
 function projectContext() {
   return JSON.stringify({
     name: project.name,
-    objects: project.objects.map(({ id, name, kind, x, y, width, height, elevation, rotation, color }) =>
-      ({ id, name, kind, x, y, width, height, elevation, rotation, color }))
+    objects: project.objects.map(({ id, name, kind, x, y, width, height, sizeY, elevation, rotation, rotationX, rotationZ, color, material }) =>
+      ({ id, name, kind, x, y, width, height, sizeY, elevation, rotation, rotationX, rotationZ, color, material }))
   });
 }
 
@@ -505,7 +592,12 @@ function normalizeAIAction(action) {
       y: clampNumber(action.y, 0, 100, 50),
       width: clampNumber(action.width, 2, 100, 16),
       height: clampNumber(action.height, 2, 100, 16),
+      sizeY: clampNumber(action.sizeY, 0.1, 50, 1.2),
       elevation: clampNumber(action.elevation, -40, 80, 0),
+      rotation: clampNumber(action.rotation, -3600, 3600, 0),
+      rotationX: clampNumber(action.rotationX, -3600, 3600, 0),
+      rotationZ: clampNumber(action.rotationZ, -3600, 3600, 0),
+      material: ['Plastic', 'Metal', 'Wood', 'Neon'].includes(action.material) ? action.material : 'Plastic',
       color: /^#[0-9a-f]{6}$/i.test(action.color) ? action.color : '#8b72d6'
     };
   }
@@ -523,22 +615,26 @@ function normalizeAIAction(action) {
     const current = project.objects.find(object => object.id === action.id);
     if (!current) return null;
     if (action.type === 'delete_object') return { type: action.type, id: action.id };
-    const allowed = ['name', 'x', 'y', 'width', 'height', 'elevation', 'rotation', 'color'];
+    const allowed = ['name', 'x', 'y', 'width', 'height', 'sizeY', 'elevation', 'rotation', 'rotationX', 'rotationZ', 'color', 'material', 'script'];
     const fields = {};
     for (const key of allowed) {
       if (!(key in (action.fields || {}))) continue;
       const value = action.fields[key];
       if (key === 'color') {
         if (/^#[0-9a-f]{6}$/i.test(value)) fields.color = value;
+      } else if (key === 'material') {
+        if (['Plastic', 'Metal', 'Wood', 'Neon'].includes(value)) fields.material = value;
+      } else if (key === 'script') {
+        if (current.kind.endsWith('Script') && typeof value === 'string') fields.script = value.slice(0, 100000);
       } else if (key === 'name') {
         if (typeof value === 'string') fields.name = value.slice(0, 80);
       } else if (Number.isFinite(Number(value))) {
-        fields[key] = key === 'rotation'
+        fields[key] = key.startsWith('rotation')
           ? clampNumber(value, -3600, 3600, current[key])
           : clampNumber(
             value,
-            key === 'width' || key === 'height' ? 2 : key === 'elevation' ? -40 : 0,
-            key === 'elevation' ? 80 : 100,
+            key === 'width' || key === 'height' ? 2 : key === 'elevation' ? -40 : key === 'sizeY' ? 0.1 : 0,
+            key === 'elevation' ? 80 : key === 'sizeY' ? 50 : 100,
             current[key]
           );
       }
@@ -572,15 +668,15 @@ async function applyAIEdit(responseText) {
       if (actions[index].type === 'delete_object') actions.splice(index, 1);
     }
   }
+  recordUndo();
   for (const action of actions) {
     if (action.type === 'add_part' && project.objects.length < MAX_OBJECTS) {
       project.objects.push({
-        id: makeId(), ...action, kind: 'Part', material: 'Plastic', elevation: 0,
-        rotation: 0, locked: false, grouped: false, script: ''
+        id: makeId(), ...action, kind: 'Part', locked: false, grouped: false, script: ''
       });
     } else if (action.type === 'create_script' && project.objects.length < MAX_OBJECTS) {
       project.objects.push({
-        id: makeId(), name: action.name, x: 50, y: 50, width: 16, height: 16, elevation: 0, rotation: 0,
+        id: makeId(), name: action.name, x: 50, y: 50, width: 16, height: 16, sizeY: 1.2, elevation: 0, rotation: 0, rotationX: 0, rotationZ: 0,
         color: '#b07ad8', kind: 'Script', material: 'Plastic', locked: false, grouped: false, script: action.source
       });
     } else if (action.type === 'update_object') {
@@ -588,7 +684,8 @@ async function applyAIEdit(responseText) {
       if (object) Object.assign(object, action.fields);
     } else if (action.type === 'delete_object') {
       project.objects = project.objects.filter(item => item.id !== action.id);
-      if (selectedId === action.id) selectedId = null;
+      selectedIds.delete(action.id);
+      if (selectedId === action.id) selectedId = [...selectedIds].at(-1) || null;
     } else if (action.type === 'rename_project' && action.name) {
       project.name = action.name;
     }
@@ -801,6 +898,10 @@ function openHome(page = 'Templates') {
 function openProject(nextProject, showIntro) {
   project = normalizeProject(nextProject);
   selectedId = project.objects[0]?.id || null;
+  selectedIds = new Set(selectedId ? [selectedId] : []);
+  undoStack.length = 0;
+  redoStack.length = 0;
+  updateHistoryButtons();
   cameraZoom = 1;
   cameraPan = { x: 0, y: 0 };
   cameraYaw = 0;
@@ -947,12 +1048,42 @@ function initializeViewport() {
 function renderScene() {
   if (!project || !renderer || !worldRoot || editorView.hidden) return;
   syncWorldObjects();
+  updateMeasurementGuide();
   updateCamera();
   if (renderFrame) return;
   renderFrame = window.requestAnimationFrame(() => {
     renderFrame = 0;
     if (!editorView.hidden) renderer.render(scene, camera);
   });
+}
+
+function updateMeasurementGuide() {
+  const selected = selectedObjects();
+  if (selected.length < 2) {
+    if (measurementGuide) {
+      scene.remove(measurementGuide);
+      measurementGuide.geometry.dispose();
+      measurementGuide.material.dispose();
+      measurementGuide = null;
+    }
+    return;
+  }
+  const start = worldObjects.get(selected[0].id)?.position;
+  const end = worldObjects.get(selected[1].id)?.position;
+  if (!start || !end) return;
+  const geometry = new THREE.BufferGeometry().setFromPoints([start.clone(), end.clone()]);
+  if (!measurementGuide) {
+    measurementGuide = new THREE.Line(
+      geometry,
+      new THREE.LineDashedMaterial({ color: '#ffe07a', dashSize: 0.2, gapSize: 0.12 })
+    );
+    measurementGuide.renderOrder = 10;
+    scene.add(measurementGuide);
+  } else {
+    measurementGuide.geometry.dispose();
+    measurementGuide.geometry = geometry;
+  }
+  measurementGuide.computeLineDistances();
 }
 
 function objectWorldHeight(object) {
@@ -1066,16 +1197,20 @@ function syncWorldObjects() {
 
     const width = Math.max(0.25, object.width / WORLD_SCALE);
     const depth = Math.max(0.25, object.height / WORLD_SCALE);
-    const height = objectWorldHeight(object);
+    const height = object.sizeY || objectWorldHeight(object);
     group.position.set(
       (object.x - 50) / WORLD_SCALE,
       object.elevation + (group.userData.characterRig ? 0 : height / 2),
       (object.y - 50) / WORLD_SCALE
     );
-    group.rotation.y = -THREE.MathUtils.degToRad(object.rotation);
+    group.rotation.set(
+      THREE.MathUtils.degToRad(object.rotationX || 0),
+      -THREE.MathUtils.degToRad(object.rotation),
+      THREE.MathUtils.degToRad(object.rotationZ || 0)
+    );
     group.scale.set(width, group.userData.characterRig ? height / 1.2 : height, depth);
     group.traverse(child => {
-      if (child.userData.selectionOutline) child.visible = object.id === selectedId;
+      if (child.userData.selectionOutline) child.visible = selectedIds.has(object.id) || object.id === selectedId;
     });
   }
 }
@@ -1126,19 +1261,26 @@ function renderObjectList() {
   for (const object of project.objects) {
     if (!`${object.name} ${object.kind}`.toLowerCase().includes(search)) continue;
     const item = document.createElement('button');
-    item.className = `object-item${object.id === selectedId ? ' selected' : ''}`;
-    item.setAttribute('aria-pressed', String(object.id === selectedId));
+    item.className = `object-item${selectedIds.has(object.id) || object.id === selectedId ? ' selected' : ''}`;
+    item.setAttribute('aria-pressed', String(selectedIds.has(object.id) || object.id === selectedId));
     const icon = document.createElement('span');
     icon.className = 'object-kind-icon';
-    icon.textContent = object.kind === 'Script' ? '{ }' : object.kind === 'Terrain' ? '▲' : '▰';
+    icon.textContent = object.kind.endsWith('Script') ? '{ }' : object.kind === 'Terrain' ? '▲' : '▰';
     const label = document.createElement('span');
     label.textContent = object.name;
     const locked = document.createElement('span');
     locked.className = 'object-lock';
     locked.textContent = object.locked ? '⌑' : '';
     item.append(icon, label, locked);
-    item.addEventListener('click', () => {
-      selectedId = object.id;
+    item.addEventListener('click', event => {
+      if (event.shiftKey) {
+        if (selectedIds.has(object.id)) selectedIds.delete(object.id);
+        else selectedIds.add(object.id);
+        selectedId = selectedIds.has(object.id) ? object.id : [...selectedIds].at(-1) || null;
+      } else {
+        selectedIds = new Set([object.id]);
+        selectedId = object.id;
+      }
       render();
       playSound('select');
     });
@@ -1165,37 +1307,73 @@ function renderProperties() {
   }
 
   const fields = [
-    ['Name', 'name', 'text'],
-    ['X', 'x', 'number'],
-    ['Depth', 'y', 'number'],
-    ['Elevation', 'elevation', 'number'],
-    ['Width', 'width', 'number'],
-    ['Height', 'height', 'number'],
-    ['Rotation', 'rotation', 'number'],
-    ['Material', 'material', 'text']
+    { label: 'Name', key: 'name', type: 'text' },
+    { label: 'Position X (studs)', key: 'x', type: 'number', read: value => (value - 50) / WORLD_SCALE, write: value => 50 + value * WORLD_SCALE, min: -10, max: 10 },
+    { label: 'Position Y (studs)', key: 'elevation', type: 'number', min: -40, max: 80 },
+    { label: 'Position Z (studs)', key: 'y', type: 'number', read: value => (value - 50) / WORLD_SCALE, write: value => 50 + value * WORLD_SCALE, min: -10, max: 10 },
+    { label: 'Size X (studs)', key: 'width', type: 'number', read: value => value / WORLD_SCALE, write: value => value * WORLD_SCALE, min: 0.4, max: 20 },
+    { label: 'Size Y (studs)', key: 'sizeY', type: 'number', min: 0.1, max: 50 },
+    { label: 'Size Z (studs)', key: 'height', type: 'number', read: value => value / WORLD_SCALE, write: value => value * WORLD_SCALE, min: 0.4, max: 20 },
+    { label: 'Rotation X (°)', key: 'rotationX', type: 'number', min: -3600, max: 3600 },
+    { label: 'Rotation Y (°)', key: 'rotation', type: 'number', min: -3600, max: 3600 },
+    { label: 'Rotation Z (°)', key: 'rotationZ', type: 'number', min: -3600, max: 3600 },
+    { label: 'Material', key: 'material', type: 'select' }
   ];
   const filter = $('#propertySearch').value.trim().toLowerCase();
   const grid = document.createElement('div');
   grid.className = 'property-grid';
-  for (const [title, key, type] of fields) {
-    if (filter && !title.toLowerCase().includes(filter)) continue;
+  for (const field of fields) {
+    if (filter && !field.label.toLowerCase().includes(filter)) continue;
     const label = document.createElement('label');
     label.className = 'property-field';
-    label.textContent = title;
-    const input = document.createElement('input');
-    input.type = type;
-    input.value = object[key];
-    if (type === 'number') {
-      input.step = '1';
-      input.min = key === 'width' || key === 'height' ? '2' : key === 'rotation' ? '-360' : key === 'elevation' ? '-40' : '0';
-      input.max = key === 'rotation' ? '360' : key === 'elevation' ? '80' : '100';
+    label.textContent = field.label;
+    if (field.type === 'select') {
+      const select = document.createElement('select');
+      for (const value of ['Plastic', 'Metal', 'Wood', 'Neon']) {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = value;
+        select.append(option);
+      }
+      label.append(select);
+      select.value = object[field.key];
+      select.addEventListener('change', () => {
+        const before = historySnapshot();
+        object[field.key] = select.value;
+        recordUndo(before);
+        persist();
+        render();
+      });
+      properties.append(label);
+      continue;
     }
+    const input = document.createElement('input');
+    input.type = field.type;
+    input.value = field.read ? field.read(object[field.key]).toFixed(2).replace(/\.?0+$/, '') : object[field.key];
+    if (field.type === 'number') {
+      input.step = '0.1';
+      input.min = String(field.min ?? -3600);
+      input.max = String(field.max ?? 3600);
+    }
+    let before = null;
     input.addEventListener('input', () => {
-      object[key] = type === 'number' ? Number(input.value) : input.value;
-      if (key === 'name') $('#projectName').textContent = project.name;
+      if (field.type === 'number' && !input.value) return;
+      const numericValue = Number(input.value);
+      if (field.type === 'number' && !Number.isFinite(numericValue)) return;
+      before ??= historySnapshot();
+      const nextValue = field.type === 'number'
+        ? Math.max(field.min ?? -3600, Math.min(field.max ?? 3600, numericValue))
+        : input.value;
+      if (field.type === 'number' && nextValue !== numericValue) input.value = String(nextValue);
+      object[field.key] = field.write ? field.write(nextValue) : nextValue;
+      if (field.key === 'name') renderObjectList();
       persist();
       renderScene();
-      if (key === 'name' || key === 'material') renderObjectList();
+    });
+    input.addEventListener('change', () => {
+      recordUndo(before);
+      before = null;
+      render();
     });
     label.append(input);
     grid.append(label);
@@ -1206,16 +1384,54 @@ function renderProperties() {
   const color = document.createElement('input');
   color.type = 'color';
   color.value = object.color;
+  let colorBefore = null;
   color.addEventListener('input', () => {
+    colorBefore ??= historySnapshot();
     object.color = color.value;
     persist();
     renderScene();
     renderObjectList();
   });
+  color.addEventListener('change', () => {
+    recordUndo(colorBefore);
+    colorBefore = null;
+    render();
+  });
   colorLabel.append(color);
   grid.append(colorLabel);
   properties.append(grid);
-  if (object.kind === 'Script') {
+  const selectionLabel = document.createElement('p');
+  selectionLabel.className = 'selection-count';
+  selectionLabel.textContent = selectedObjects().length > 1
+    ? `${selectedObjects().length} objects selected`
+    : 'Enable Multi to add or remove objects from the touch selection';
+  properties.append(selectionLabel);
+  if (selectedObjects().length >= 2) {
+    const [first, second] = selectedObjects();
+    const distance = worldObjects.get(first.id)?.position.distanceTo(worldObjects.get(second.id)?.position) ?? 0;
+    const measure = document.createElement('p');
+    measure.className = 'measurement-readout';
+    measure.textContent = `Distance between first two selected: ${distance.toFixed(2)} studs`;
+    properties.append(measure);
+  }
+  const nudge = document.createElement('div');
+  nudge.className = 'transform-pad';
+  nudge.setAttribute('aria-label', 'Touch transform controls');
+  for (const [label, axis, amount] of [
+    ['−X', 'x', -1], ['+X', 'x', 1],
+    ['−Y', 'elevation', -1], ['+Y', 'elevation', 1],
+    ['−Z', 'z', -1], ['+Z', 'z', 1],
+    ['Rotate −15°', 'rotation', -15], ['Rotate +15°', 'rotation', 15]
+  ]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'small-tool';
+    button.textContent = label;
+    button.addEventListener('click', () => nudgeSelection(axis, amount));
+    nudge.append(button);
+  }
+  properties.append(nudge);
+  if (object.kind.endsWith('Script')) {
     const edit = document.createElement('button');
     edit.className = 'secondary-button full-width';
     edit.textContent = 'Edit source';
@@ -1254,6 +1470,7 @@ function renderAssetManager() {
     row.append(color, label, kind);
     row.addEventListener('click', () => {
       selectedId = object.id;
+      selectedIds = new Set([object.id]);
       render();
       playSound('select');
     });
@@ -1304,27 +1521,35 @@ function addObject(kind = 'Part') {
     id: makeId(),
     name: `${kind} ${project.objects.filter(item => item.kind === kind).length + 1}`,
     x: 50, y: 50, width: kind === 'Terrain' ? 38 : 16, height: kind === 'Terrain' ? 18 : 16,
+    sizeY: objectWorldHeight({ kind, name: `${kind} 1` }),
     elevation: 0,
     rotation: 0,
+    rotationX: 0,
+    rotationZ: 0,
     color: kind === 'Terrain' ? '#57965b' : kind === 'Character' ? '#f0b44c' : kind === 'GUI' ? '#cf5070' : '#8b72d6',
     kind,
     material: kind === 'Terrain' ? 'Grass' : 'Plastic',
     locked: false,
-    script: kind === 'Script' ? '-- Write Luau source here' : ''
+    script: kind.endsWith('Script') ? '-- Write Luau source here' : ''
   };
+  recordUndo();
   project.objects.push(object);
   selectedId = object.id;
+  selectedIds = new Set([object.id]);
   render();
   persist();
   log(`${kind} "${object.name}" added.`);
   showToast(`${kind} added`, 'place');
-  if (kind === 'Script') editScript(object);
+  if (kind.endsWith('Script')) editScript(object);
 }
 
 function removeSelected() {
-  if (!selectedId) return showToast('Select an object first', 'error');
-  project.objects = project.objects.filter(item => item.id !== selectedId);
+  const ids = new Set(selectedObjects().map(object => object.id));
+  if (!ids.size) return showToast('Select an object first', 'error');
+  recordUndo();
+  project.objects = project.objects.filter(item => !ids.has(item.id));
   selectedId = null;
+  selectedIds.clear();
   render();
   persist();
   log('Selected object deleted.');
@@ -1332,15 +1557,21 @@ function removeSelected() {
 }
 
 function duplicateSelected() {
-  const object = project.objects.find(item => item.id === selectedId);
-  if (!object) return showToast('Select an object first', 'error');
-  const duplicate = { ...object, id: makeId(), name: `${object.name} Copy`, x: Math.min(100, object.x + 5), y: Math.min(100, object.y + 5) };
-  project.objects.push(duplicate);
-  selectedId = duplicate.id;
+  const objects = selectedObjects();
+  if (!objects.length) return showToast('Select an object first', 'error');
+  if (project.objects.length + objects.length > MAX_OBJECTS) return showToast(`A project can contain up to ${MAX_OBJECTS} objects`, 'error');
+  recordUndo();
+  const duplicates = objects.map(object => ({
+    ...object, id: makeId(), name: `${object.name} Copy`,
+    x: Math.min(100, object.x + 5), y: Math.min(100, object.y + 5)
+  }));
+  project.objects.push(...duplicates);
+  selectedIds = new Set(duplicates.map(object => object.id));
+  selectedId = duplicates.at(-1).id;
   render();
   persist();
-  log(`Duplicated "${object.name}".`);
-  showToast('Object duplicated');
+  log(`Duplicated ${duplicates.length} object${duplicates.length === 1 ? '' : 's'}.`);
+  showToast(duplicates.length === 1 ? 'Object duplicated' : `${duplicates.length} objects duplicated`);
 }
 
 function exportProject(target = project) {
@@ -1386,10 +1617,12 @@ async function importProject(file) {
 function editScript(object) {
   $('#scriptText').value = object.script;
   const dialog = $('#scriptDialog');
+  const before = historySnapshot();
   dialog.showModal();
   $('#saveScript').onclick = event => {
     event.preventDefault();
     object.script = $('#scriptText').value.slice(0, 100000);
+    recordUndo(before);
     persist();
     dialog.close();
     log(`Script source saved on "${object.name}".`);
@@ -1664,6 +1897,8 @@ function act(action) {
     case 'add-character': addObject('Character'); break;
     case 'add-gui': addObject('GUI'); break;
     case 'add-script': addObject('Script'); break;
+    case 'add-local-script': addObject('LocalScript'); break;
+    case 'add-module-script': addObject('ModuleScript'); break;
     case 'import': beginImport(); break;
     case 'color':
       if (!object) return showToast('Select an object first', 'error');
@@ -1672,6 +1907,7 @@ function act(action) {
       break;
     case 'group':
       if (!object) return showToast('Select an object first', 'error');
+      recordUndo();
       object.grouped = !object.grouped;
       render();
       persist();
@@ -1679,6 +1915,7 @@ function act(action) {
       break;
     case 'lock':
       if (!object) return showToast('Select an object first', 'error');
+      recordUndo();
       object.locked = !object.locked;
       render();
       persist();
@@ -1688,6 +1925,7 @@ function act(action) {
     case 'home': openHome('Templates'); break;
     case 'material':
       if (!object) return showToast('Select an object first', 'error');
+      recordUndo();
       object.material = ({ Plastic: 'Metal', Metal: 'Wood', Wood: 'Neon', Neon: 'Plastic' })[object.material] || 'Plastic';
       render();
       persist();
@@ -1719,25 +1957,34 @@ function startWorkspacePointer(event) {
     dragging = { type: 'orbit', startX: event.clientX, startY: event.clientY, yaw: cameraYaw, pitch: cameraPitch };
     return;
   }
-  if (event.button === 1 || event.shiftKey) {
+  if (event.button === 1 || (event.shiftKey && !event.ctrlKey && !event.metaKey)) {
     dragging = { type: 'pan', startX: event.clientX, startY: event.clientY, panX: cameraPan.x, panY: cameraPan.y };
     return;
   }
   const object = selectedObjectAt(event);
-  selectedId = object?.id || null;
-  if (object && !object.locked) {
+  if (object && (event.ctrlKey || event.metaKey || multiSelectMode)) {
+    selectedIds.add(object.id);
+    selectedId = object.id;
+  } else if (object) {
+    selectedIds = new Set([object.id]);
+    selectedId = object.id;
+  } else {
+    selectedId = null;
+    selectedIds.clear();
+  }
+  const movableSelection = selectedObjects().filter(item => !item.locked);
+  if (object && !object.locked && movableSelection.length && selectedIds.has(object.id)) {
     const point = canvasPoint(event, object.elevation);
     dragging = {
       type: 'object',
-      id: object.id,
+      before: historySnapshot(),
+      objects: movableSelection.map(item => ({
+        id: item.id, x: item.x, y: item.y, width: item.width, height: item.height,
+        elevation: item.elevation, rotation: item.rotation
+      })),
       tool: selectedTool,
       start: point,
-      x: object.x,
-      y: object.y,
-      width: object.width,
-      height: object.height,
-      elevation: object.elevation,
-      rotation: object.rotation
+      elevation: object.elevation
     };
   } else {
     dragging = object ? null : { type: 'pan', startX: event.clientX, startY: event.clientY, panX: cameraPan.x, panY: cameraPan.y };
@@ -1779,25 +2026,30 @@ function moveWorkspacePointer(event) {
     renderScene();
     return;
   }
-  const object = project.objects.find(item => item.id === dragging.id);
-  if (!object) return;
+  const selected = dragging.objects
+    .map(snapshot => ({ snapshot, object: project.objects.find(item => item.id === snapshot.id) }))
+    .filter(item => item.object);
+  if (!selected.length) return;
   const point = canvasPoint(event, dragging.elevation);
   const dx = point.x - dragging.start.x;
   const dy = point.y - dragging.start.y;
-  if (dragging.tool === 'Scale') {
-    object.width = Math.max(2, Math.min(100, dragging.width + dx));
-    object.height = Math.max(2, Math.min(100, dragging.height + dy));
-  } else if (dragging.tool === 'Rotate') {
-    object.rotation = dragging.rotation + dx * 3;
-  } else {
-    let nextX = Math.max(0, Math.min(100, dragging.x + dx));
-    let nextY = Math.max(0, Math.min(100, dragging.y + dy));
-    if (gridSnap) {
-      nextX = Math.round(nextX);
-      nextY = Math.round(nextY);
+  const snap = gridSnap ? gridSnapStep * WORLD_SCALE : 0;
+  for (const { snapshot, object: target } of selected) {
+    if (dragging.tool === 'Scale') {
+      target.width = Math.max(2, Math.min(100, snapshot.width + dx));
+      target.height = Math.max(2, Math.min(100, snapshot.height + dy));
+    } else if (dragging.tool === 'Rotate') {
+      target.rotation = snapshot.rotation + dx * 3;
+    } else {
+      let nextX = Math.max(0, Math.min(100, snapshot.x + dx));
+      let nextY = Math.max(0, Math.min(100, snapshot.y + dy));
+      if (snap) {
+        nextX = 50 + Math.round((nextX - 50) / snap) * snap;
+        nextY = 50 + Math.round((nextY - 50) / snap) * snap;
+      }
+      target.x = nextX;
+      target.y = nextY;
     }
-    object.x = nextX;
-    object.y = nextY;
   }
   renderScene();
 }
@@ -1810,6 +2062,7 @@ function finishWorkspacePointer(event) {
     return;
   }
   if (dragging?.type === 'object') {
+    recordUndo(dragging.before);
     persist();
     renderProperties();
   }
@@ -1999,17 +2252,34 @@ document.querySelectorAll('.panel-resizer').forEach(splitter => {
   splitter.addEventListener('keydown', resizePanelWithKeyboard);
 });
 $('#colorPicker').addEventListener('input', event => {
-  const object = project.objects.find(item => item.id === selectedId);
-  if (!object) return;
-  object.color = event.target.value;
+  const objects = selectedObjects();
+  if (!objects.length) return;
+  $('#colorPicker').dataset.history ??= historySnapshot();
+  for (const object of objects) object.color = event.target.value;
   render();
   persist();
+});
+$('#colorPicker').addEventListener('change', () => {
+  recordUndo($('#colorPicker').dataset.history);
+  delete $('#colorPicker').dataset.history;
 });
 document.addEventListener('pointerdown', event => {
   if (!event.target.closest('.menu-popup, .menu-trigger')) $('#menuPopup').hidden = true;
 });
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') $('#menuPopup').hidden = true;
+  const textEditing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !textEditing) {
+    event.preventDefault();
+    if (event.shiftKey) redo();
+    else undo();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y' && !textEditing) {
+    event.preventDefault();
+    redo();
+    return;
+  }
   if (project && editorView && !editorView.hidden) {
     if (event.key.toLowerCase() === 'q') cameraYaw -= 0.08;
     if (event.key.toLowerCase() === 'e') cameraYaw += 0.08;
@@ -2024,7 +2294,7 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     if (project) saveCurrent();
   }
-  if ((event.key === 'Delete' || event.key === 'Backspace') && !['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) && project) {
+  if ((event.key === 'Delete' || event.key === 'Backspace') && !textEditing && project) {
     removeSelected();
   }
 });
@@ -2049,5 +2319,8 @@ if (studioLinkMatch) joinStudioSession(decodeURIComponent(studioLinkMatch[1]), '
 const previousProject = readCurrentProject();
 if (previousProject) {
   project = previousProject;
+  selectedId = project.objects[0]?.id || null;
+  selectedIds = new Set(selectedId ? [selectedId] : []);
   persist();
 }
+updateHistoryButtons();

@@ -1,19 +1,21 @@
 # Studio Dio Next
 
-Studio Dio is a touch-friendly project editor built with Vite and Capacitor. It includes a template library, locally saved projects, an object workspace, Explorer and Properties panels, JSON import/export, and Android packaging.
+Studio Dio Next is a touch-friendly scene editor built with Vite, Three.js, and Capacitor. It includes a template library, locally saved projects, a rendered 3D workspace, Explorer and Properties panels, JSON import/export, and Android packaging.
 
 ## Current features
 
 - Start from Baseplate, Classic Baseplate, Flat Terrain, Platformer, Laser Tag, or Obby Course templates.
 - Search and filter templates; browse projects saved on the device.
 - Add, select, move, scale, rotate, rename, recolor, lock, duplicate, and delete editor objects.
-- Edit object properties and store script source with a project. Script source is not executed.
+- Edit exact 3D position, dimensions, rotation, color, and material values; use a touch nudge pad and configurable snapping.
+- Multi-select scene objects, measure the distance between the first two selections, and undo or redo up to 80 edits.
+- Create Script, LocalScript, and ModuleScript source entries and edit their saved text. Script source is not executed.
 - Zoom and pan the workspace, use touch-friendly panels, and preview the current scene.
 - Save locally, import/export JSON projects, and export a local backup.
 - Optional synthesized interface sounds with an on/off switch and volume setting.
 - Optional OpenAI assistant integration through a Cloudflare Worker proxy. Chat Mode answers questions; Edit Mode can propose a limited, validated set of project changes for the app to apply.
 
-Cloud sync, sign-in, plug-ins, Luau execution, multiplayer collaboration, and a full 3D game runtime are not configured in this build.
+This remains a scene editor, not Roblox Studio or a Roblox runtime. Roblox authentication, official Creator Store importing, Luau execution, code completion/highlighting, terrain sculpting, animation authoring, cloud sync, sign-in, plug-ins, and multiplayer collaboration are not implemented. The optional OpenAI Worker connection uses an explicit user-provided backend and supports only its validated, limited edit actions; it does not expose an unrestricted public editing API.
 
 This project is maintained separately from the original Studio Dio repository. The Android release workflow runs the Worker tests before building and emulator-checking the debug APK.
 

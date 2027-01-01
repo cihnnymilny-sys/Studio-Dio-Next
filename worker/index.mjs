@@ -247,11 +247,11 @@ function validateMessages(input) {
 function assistantInstructions(mode) {
   if (mode === 'edit') {
     return [
-      'You are the Studio Dio project editing assistant. The app is a touch-friendly 2D editor and does not run Luau.',
+      'You are the Studio Dio project editing assistant. The app stores a 3D scene and Luau source, but does not execute Luau.',
       'Return one JSON object with exactly the keys "message" (string) and "actions" (array).',
       'Only propose actions supported by the user request. Supported action types:',
-      '{"type":"add_part","name":string,"x":number,"y":number,"width":number,"height":number,"color":"#RRGGBB"}',
-      '{"type":"update_object","id":string,"fields":{"name"?:string,"x"?:number,"y"?:number,"width"?:number,"height"?:number,"rotation"?:number,"color"?:string}}',
+      '{"type":"add_part","name":string,"x":number,"y":number,"width":number,"height":number,"sizeY"?:number,"elevation"?:number,"rotation"?:number,"rotationX"?:number,"rotationZ"?:number,"material"?:string,"color":"#RRGGBB"}',
+      '{"type":"update_object","id":string,"fields":{"name"?:string,"x"?:number,"y"?:number,"width"?:number,"height"?:number,"sizeY"?:number,"elevation"?:number,"rotation"?:number,"rotationX"?:number,"rotationZ"?:number,"material"?:string,"script"?:string,"color"?:string}}',
       '{"type":"delete_object","id":string}',
       '{"type":"create_script","name":string,"source":string}',
       '{"type":"rename_project","name":string}',

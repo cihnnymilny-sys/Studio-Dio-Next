@@ -531,6 +531,30 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   min-height: 38px;
 }
 
+.small-tool:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.snap-step-control {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  color: #bdc9d8;
+  font-size: 10px;
+}
+
+.snap-step-control select {
+  min-height: 30px;
+  border: 1px solid #3b4a5e;
+  border-radius: 6px;
+  padding: 0 5px;
+  color: #eef5ff;
+  background: #263448;
+  font-size: 10px;
+}
+
 .editor-view .panel-close {
   min-width: 38px;
   min-height: 38px;
@@ -682,6 +706,47 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   border-color: #36465b;
   border-radius: 7px;
   background: #111924;
+}
+
+.property-field select {
+  min-height: 33px;
+  border: 1px solid #36465b;
+  border-radius: 7px;
+  padding: 0 8px;
+  color: #eef5ff;
+  background: #111924;
+}
+
+.selection-count {
+  margin: 12px 0 7px;
+  color: #93a6be;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.measurement-readout {
+  margin: 4px 0 8px;
+  border: 1px solid #6b5d34;
+  border-radius: 7px;
+  padding: 8px;
+  color: #ffe49a;
+  background: #393321;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.transform-pad {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px 0 12px;
+}
+
+.transform-pad .small-tool {
+  min-height: 40px;
+  justify-content: center;
+  font-size: 12px;
+  touch-action: manipulation;
 }
 
 .output-dock {
