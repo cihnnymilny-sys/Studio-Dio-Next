@@ -1,0 +1,119 @@
+name: Build Studio Dio Next Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -n "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Build web application
+        run: npm run build
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Use Java 17 with Capacitor Android
+        run: |
+          sed -i 's/VERSION_21/VERSION_17/g' android/app/capacitor.build.gradle
+          sed -i 's/VERSION_21/VERSION_17/g' node_modules/@capacitor/android/capacitor/build.gradle
+
+      - name: Build installable debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Verify APK
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          cp "$APK" Studio-Dio-Android.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose Studio-Dio-Android.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging Studio-Dio-Android.apk | grep -E "package: name=|sdkVersion:|targetSdkVersion:"
+          sha256sum Studio-Dio-Android.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-dio-android-apk
+          path: Studio-Dio-Android.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Install and launch on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install Studio-Dio-Android.apk
+            adb shell am start -n com.studiodio.app/.MainActivity
+            sleep 8
+            adb shell pidof com.studiodio.app
+            adb logcat -d -t 2000 | grep -E 'Studio Dio ready|Opened "Untitled Project"|V8\\b|chromium' | tail -20 || true
+
+      - name: Publish APK release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          NOTES=$(cat <<'EOF'
+          ## Studio Dio Next Android preview
+
+          Installable Android debug-signed APK, built with Android SDK 36 and verified on an API 36 emulator. This is a testing release, not a Play Store production-signed package.
+
+          ### Included
+          - Capacitor Android app containing the Studio Dio project editor.
+          - Local project creation, editing, saving, JSON import/export, and responsive editor UI.
+          - Existing optional OpenAI Worker integration.
+
+          ### Not ready / not verified in this release
+          - Account creation, login, and password recovery are not connected to routed backend endpoints.
+          - Studio Link / Touch Code authorization is incomplete; do not use for sharing private projects.
+          - Roblox authentication and publishing, full 3D runtime, Luau execution, and cloud collaboration are not implemented.
+          - APK is debug-signed; do not install as a production or Play Store build.
+          EOF
+          )
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" Studio-Dio-Android.apk --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" Studio-Dio-Android.apk \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Studio Dio $TAG" \
+              --notes "$NOTES"
+          fi

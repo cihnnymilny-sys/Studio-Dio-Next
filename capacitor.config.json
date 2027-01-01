@@ -1,0 +1,6 @@
+{
+  "appId": "com.studiodio.app",
+  "appName": "Studio Dio Next",
+  "webDir": "dist",
+  "bundledWebRuntime": false
+}

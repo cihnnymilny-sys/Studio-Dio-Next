@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Studio Dio mascot">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#168eff"/>
+      <stop offset="1" stop-color="#0755be"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="82" fill="#09172c"/>
+  <g fill="url(#bg)" stroke="#55baff" stroke-width="10" stroke-linejoin="round">
+    <path d="M111 239C51 232 28 193 36 143c54 13 78 48 75 96zm290 0c60-7 83-46 75-96-54 13-78 48-75 96z"/>
+    <path d="M256 76l32 30 39-35 19 47 50-21 3 53 53-6-15 51 50 12-31 43 43 29-43 29-5 55-49-7-35 44-47-27-48 28-47-28-48 27-35-44-49 7-5-55-43-29 43-29-31-43 50-12-15-51 53 6 3-53 50 21 19-47 39 35z"/>
+  </g>
+  <g fill="#090f1b">
+    <ellipse cx="206" cy="225" rx="55" ry="70"/>
+    <ellipse cx="306" cy="225" rx="55" ry="70"/>
+  </g>
+  <g fill="#fff">
+    <ellipse cx="224" cy="203" rx="24" ry="31"/>
+    <ellipse cx="322" cy="203" rx="24" ry="31"/>
+  </g>
+  <path d="M210 280c25 22 67 22 92 0-3 36-19 55-46 55s-43-19-46-55z" fill="#0b1220"/>
+  <path d="M235 295c16 8 34 8 50 0-5 15-14 22-25 22s-20-7-25-22z" fill="#fff"/>
+  <path d="M97 340l33-76h252l33 76-46 147H143z" fill="#1688ff" stroke="#65beff" stroke-width="10"/>
+  <path d="M130 264h252l-17 98H147z" fill="#187ff1"/>
+  <path d="M147 362h218l-19 125H166z" fill="#0d68d8"/>
+  <path d="M97 340l33-76h252l33 76-46 147H143z" fill="none" stroke="#65beff" stroke-width="10"/>
+</svg>
