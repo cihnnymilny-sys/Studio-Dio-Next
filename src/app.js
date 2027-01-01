@@ -575,10 +575,18 @@ function appendAssistantMessage(role, text) {
 }
 
 function projectContext() {
+  const includeScripts = $('#aiIncludeScripts').checked;
+  let scriptCharacters = 0;
   return JSON.stringify({
     name: project.name,
-    objects: project.objects.map(({ id, name, kind, x, y, width, height, sizeY, elevation, rotation, rotationX, rotationZ, color, material }) =>
-      ({ id, name, kind, x, y, width, height, sizeY, elevation, rotation, rotationX, rotationZ, color, material }))
+    objects: project.objects.map(({ id, name, kind, x, y, width, height, sizeY, elevation, rotation, rotationX, rotationZ, color, material, script }) => {
+      const object = { id, name, kind, x, y, width, height, sizeY, elevation, rotation, rotationX, rotationZ, color, material };
+      if (includeScripts && kind.endsWith('Script') && scriptCharacters < 10000) {
+        object.script = script.slice(0, 10000 - scriptCharacters);
+        scriptCharacters += object.script.length;
+      }
+      return object;
+    })
   });
 }
 
@@ -605,6 +613,7 @@ function normalizeAIAction(action) {
     return {
       type: 'create_script',
       name: typeof action.name === 'string' ? action.name.slice(0, 80) : 'AI Script',
+      kind: ['Script', 'LocalScript', 'ModuleScript'].includes(action.kind) ? action.kind : 'Script',
       source: typeof action.source === 'string' ? action.source.slice(0, 100000) : ''
     };
   }
@@ -663,10 +672,30 @@ async function applyAIEdit(responseText) {
     return;
   }
   const deletes = actions.filter(action => action.type === 'delete_object');
-  if (deletes.length && !window.confirm(`Dio wants to delete ${deletes.length} object${deletes.length === 1 ? '' : 's'}. Allow those deletions?`)) {
+  const changes = actions.filter(action => action.type !== 'delete_object');
+  if (changes.length) {
+    const summary = changes.slice(0, 8).map(action => {
+      if (action.type === 'add_part') return `Create part “${action.name}”`;
+      if (action.type === 'create_script') return `Create ${action.kind} “${action.name}”`;
+      if (action.type === 'update_object') return `Edit ${project.objects.find(object => object.id === action.id)?.name || 'object'}`;
+      if (action.type === 'rename_project') return `Rename project to “${action.name}”`;
+      return action.type;
+    });
+    const more = changes.length > summary.length ? `\n…and ${changes.length - summary.length} more change(s)` : '';
+    if (!window.confirm(`Review Dio’s proposed changes (${changes.length}):\n\n${summary.join('\n')}${more}\n\nScripts will be stored as source and will not execute. Apply these edits?`)) {
+      for (let index = actions.length - 1; index >= 0; index--) {
+        if (actions[index].type !== 'delete_object') actions.splice(index, 1);
+      }
+    }
+  }
+  if (deletes.length && !window.confirm(`Dio also proposes deleting ${deletes.length} object${deletes.length === 1 ? '' : 's'}. Confirm deletion?`)) {
     for (let index = actions.length - 1; index >= 0; index--) {
       if (actions[index].type === 'delete_object') actions.splice(index, 1);
     }
+  }
+  if (!actions.length) {
+    appendAssistantMessage('assistant', 'No edits were applied.');
+    return;
   }
   recordUndo();
   for (const action of actions) {
@@ -677,7 +706,7 @@ async function applyAIEdit(responseText) {
     } else if (action.type === 'create_script' && project.objects.length < MAX_OBJECTS) {
       project.objects.push({
         id: makeId(), name: action.name, x: 50, y: 50, width: 16, height: 16, sizeY: 1.2, elevation: 0, rotation: 0, rotationX: 0, rotationZ: 0,
-        color: '#b07ad8', kind: 'Script', material: 'Plastic', locked: false, grouped: false, script: action.source
+        color: '#b07ad8', kind: action.kind, material: 'Plastic', locked: false, grouped: false, script: action.source
       });
     } else if (action.type === 'update_object') {
       const object = project.objects.find(item => item.id === action.id);

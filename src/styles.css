@@ -282,6 +282,23 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   .tool-button { min-width: 46px; padding-inline: 5px; }
 }
 
+.assistant-permission {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 11px;
+  color: #b7c6d9;
+  background: #17212d;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.assistant-permission input {
+  flex: 0 0 auto;
+  margin: 1px 0 0;
+  accent-color: #69aef7;
+}
+
 @media (max-width: 680px) {
   .home-header { min-height: 60px; padding-inline: 14px; }
   .home-brand strong { font-size: 17px; }

@@ -189,6 +189,7 @@ async function openAIRequest(apiKey, path, body) {
   return fetch(`${OPENAI_API}${path}`, {
     method: body ? 'POST' : 'GET',
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(30000),
     ...(body ? { body: JSON.stringify(body) } : {})
   });
 }
@@ -196,6 +197,9 @@ async function openAIRequest(apiKey, path, body) {
 async function connect(request, env, headers) {
   if (!env.DB || !env.CREDENTIAL_ENCRYPTION_KEY || !env.SESSION_SIGNING_KEY) {
     return json({ error: 'Backend secrets or D1 storage are not configured.' }, 503, headers);
+  }
+  if (!await checkRateLimit(request, env, 'ai-connect', 10)) {
+    return json({ error: 'Too many connection attempts. Wait a minute before trying again.' }, 429, headers);
   }
   const body = await parseBody(request);
   const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
@@ -253,13 +257,13 @@ function assistantInstructions(mode) {
       '{"type":"add_part","name":string,"x":number,"y":number,"width":number,"height":number,"sizeY"?:number,"elevation"?:number,"rotation"?:number,"rotationX"?:number,"rotationZ"?:number,"material"?:string,"color":"#RRGGBB"}',
       '{"type":"update_object","id":string,"fields":{"name"?:string,"x"?:number,"y"?:number,"width"?:number,"height"?:number,"sizeY"?:number,"elevation"?:number,"rotation"?:number,"rotationX"?:number,"rotationZ"?:number,"material"?:string,"script"?:string,"color"?:string}}',
       '{"type":"delete_object","id":string}',
-      '{"type":"create_script","name":string,"source":string}',
+      '{"type":"create_script","name":string,"kind"?: "Script"|"LocalScript"|"ModuleScript","source":string}',
       '{"type":"rename_project","name":string}',
       'Use only object IDs provided in workspace context. Never claim actions were applied; they require user confirmation in the app.',
       'Do not include code fences or additional properties. Do not invent IDs. Keep action count at 20 or fewer.'
     ].join(' ');
   }
-  return 'You are the Studio Dio assistant. Explain Roblox Studio concepts helpfully. Studio Dio is currently a 2D editor: do not claim it has a full 3D game engine, Luau execution, cloud collaboration, or publishing. Do not claim to have changed the project.';
+  return 'You are the Studio Dio assistant. Explain Roblox Studio concepts helpfully. Studio Dio has a 3D scene editor, but it does not execute Luau or provide Roblox publishing, cloud collaboration, or official asset import. Do not claim to have changed the project.';
 }
 
 async function resolveProjectOwner(request, env) {
@@ -526,6 +530,9 @@ async function accountStatus(request, env, headers) {
 async function chat(request, env, headers) {
   const auth = await getSession(request, env);
   if (auth.error) return json({ error: auth.error.message }, auth.error.status, headers);
+  if (!await checkRateLimit(request, env, 'ai-chat', 20)) {
+    return json({ error: 'AI request limit reached. Wait a minute before trying again.' }, 429, headers);
+  }
   const body = await parseBody(request);
   const messages = validateMessages(body.messages);
   if (!messages) return json({ error: 'Messages are missing or invalid.' }, 400, headers);
@@ -542,17 +549,32 @@ async function chat(request, env, headers) {
   } catch {
     return json({ error: 'Could not read the encrypted OpenAI credential.' }, 500, headers);
   }
-  const response = await openAIRequest(apiKey, '/responses', {
-    model,
-    instructions,
-    input: messages,
-    store: false,
-    max_output_tokens: 2048,
-    ...(mode === 'edit' ? { text: { format: { type: 'json_object' } } } : {})
-  });
+  let response;
+  try {
+    response = await openAIRequest(apiKey, '/responses', {
+      model,
+      instructions,
+      input: messages,
+      store: false,
+      max_output_tokens: 4096,
+      ...(mode === 'edit' ? { text: { format: { type: 'json_object' } } } : {})
+    });
+  } catch (error) {
+    console.error('OpenAI request transport failed:', error.message);
+    return json({ error: error.name === 'TimeoutError' || error.name === 'AbortError'
+      ? 'OpenAI timed out. Try again in a moment.'
+      : 'Could not reach OpenAI. Check the Worker network connection and try again.' }, 502, headers);
+  }
   if (!response.ok) {
-    return json({ error: response.status === 401 ? 'OpenAI rejected the stored API key. Reconnect it in Settings.' : 'OpenAI could not complete the request.' },
-      response.status === 401 ? 401 : 502, headers);
+    const status = response.status;
+    const message = status === 401
+      ? 'OpenAI rejected the stored API key. Reconnect it in Settings.'
+      : status === 429
+        ? 'OpenAI rate limit or usage limit reached. Check the API account usage and try again.'
+        : status === 400
+          ? 'OpenAI rejected the request. Check the selected model and prompt, then try again.'
+          : `OpenAI request failed (HTTP ${status}). Try again later.`;
+    return json({ error: message }, status === 401 ? 401 : status === 429 ? 429 : 502, headers);
   }
   const result = await response.json();
   const text = result.output_text || (result.output || [])

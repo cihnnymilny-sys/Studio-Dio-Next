@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mock } from 'node:test';
-import worker, { handle, validateMessages } from '../index.mjs';
+import worker, { assistantInstructions, handle, validateMessages } from '../index.mjs';
 
 const testOrigin = 'https://localhost';
 const apiKey = 'test-openai-key-not-real';
@@ -14,6 +14,7 @@ const env = {
 
 function fakeDatabase() {
   const records = new Map();
+  const rates = new Map();
   return {
     records,
     prepare(sql) {
@@ -21,6 +22,13 @@ function fakeDatabase() {
         bind(...args) {
           return {
             async first() {
+              if (sql.includes('RETURNING attempts')) {
+                const [key, windowStart] = args;
+                const existing = rates.get(key);
+                const attempts = existing?.windowStart === windowStart ? existing.attempts + 1 : 1;
+                rates.set(key, { windowStart, attempts });
+                return { attempts };
+              }
               if (sql.startsWith('SELECT')) {
                 const record = records.get(args[0]);
                 return record?.expires_at > args[1] ? record : null;
@@ -28,7 +36,7 @@ function fakeDatabase() {
               return null;
             },
             async run() {
-              if (sql.startsWith('INSERT')) {
+              if (sql.startsWith('INSERT') && !sql.includes('auth_rate_limits')) {
                 records.set(args[0], {
                   id: args[0], iv: args[1], api_key_ciphertext: args[2], created_at: args[3], expires_at: args[4]
                 });
@@ -66,6 +74,13 @@ test('validates messages and limits size/count', () => {
   assert.deepEqual(validateMessages([{ role: 'user', content: 'hello' }]), [{ role: 'user', content: 'hello' }]);
   assert.equal(validateMessages([{ role: 'system', content: 'not allowed' }]), null);
   assert.equal(validateMessages(Array.from({ length: 31 }, () => ({ role: 'user', content: 'x' }))), null);
+});
+
+test('AI edit instructions constrain script generation to stored source edits', () => {
+  const instructions = assistantInstructions('edit');
+  assert.match(instructions, /LocalScript/);
+  assert.match(instructions, /Never claim actions were applied/);
+  assert.match(assistantInstructions('chat'), /does not execute Luau/);
 });
 
 test('connect, list models, chat, and disconnect keep the OpenAI key server-side', async () => {
@@ -116,6 +131,27 @@ test('connect, list models, chat, and disconnect keep the OpenAI key server-side
     assert.equal((await disconnectResponse.json()).disconnected, true);
     assert.equal(database.records.size, 0);
     assert.equal(fetchMock.mock.callCount(), 3);
+  } finally {
+    mock.restoreAll();
+  }
+});
+
+test('AI connection attempts are rate limited before contacting OpenAI', async () => {
+  const database = fakeDatabase();
+  const configured = { ...env, DB: database };
+  const fetchMock = mock.method(globalThis, 'fetch', async () => Response.json({ data: [] }));
+  try {
+    let response;
+    for (let attempt = 0; attempt < 11; attempt++) {
+      response = await handle(new Request('https://worker.example/api/connect', {
+        method: 'POST',
+        headers: { Origin: testOrigin, 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' },
+        body: JSON.stringify({ apiKey })
+      }), configured);
+    }
+    assert.equal(response.status, 429);
+    assert.match((await response.json()).error, /Too many connection attempts/);
+    assert.equal(fetchMock.mock.callCount(), 10);
   } finally {
     mock.restoreAll();
   }
