@@ -107,7 +107,7 @@ function updateHistoryButtons() {
 }
 
 function recordUndo(snapshot = historySnapshot()) {
-  if (!snapshot || snapshot === historySnapshot()) return;
+  if (!snapshot) return;
   undoStack.push(snapshot);
   if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
   redoStack.length = 0;
@@ -2062,7 +2062,7 @@ function finishWorkspacePointer(event) {
     return;
   }
   if (dragging?.type === 'object') {
-    recordUndo(dragging.before);
+    if (dragging.before !== historySnapshot()) recordUndo(dragging.before);
     persist();
     renderProperties();
   }
